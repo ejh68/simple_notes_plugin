@@ -5,7 +5,7 @@ An Omarchy shell bar widget to view, add and delete one-line notes stored in pla
 ## Install
 
 ```bash
-omarchy plugin add <git-url> --enable
+omarchy plugin add https://github.com/ejh68/simple_notes_plugin.git --enable
 ```
 
 ## Use
