@@ -1,6 +1,6 @@
 # Quick Notes
 
-![Quick Notes popup](screenshot.png)
+![Quick Notes popup](preview.png)
 
 An Omarchy shell bar widget to view, add and delete one-line notes stored in plain text in `~/.quicknotes.txt`.
 
