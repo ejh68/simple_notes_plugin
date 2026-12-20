@@ -3,5 +3,10 @@
   "placeholder": "Nieuwe notitie, Enter om op te slaan",
   "empty": "Geen notities",
   "delete": "Notitie verwijderen",
-  "count": { "one": "%1 notitie", "other": "%1 notities" }
+  "count": {
+    "one": "%1 notitie",
+    "other": "%1 notities"
+  },
+  "error.stale": "De notitie is op schijf gewijzigd, dus er is niets verwijderd.",
+  "error.write": "Kon de wijziging niet opslaan."
 }

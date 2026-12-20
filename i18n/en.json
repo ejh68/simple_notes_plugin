@@ -3,5 +3,10 @@
   "placeholder": "New note, Enter to save",
   "empty": "No notes",
   "delete": "Delete note",
-  "count": { "one": "%1 note", "other": "%1 notes" }
+  "count": {
+    "one": "%1 note",
+    "other": "%1 notes"
+  },
+  "error.stale": "The note changed on disk, so nothing was deleted.",
+  "error.write": "Could not save the change."
 }

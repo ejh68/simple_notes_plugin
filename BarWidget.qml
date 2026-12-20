@@ -31,6 +31,15 @@ BarWidget {
   function close() { popupOpen = false }
   function closeForPopoutSwitch() { popupOpen = false }
 
+  // Last failure, shown in the popup. Empty when the previous change went through.
+  property string status: ""
+  // Edits run one at a time, in the order they were asked for.
+  property bool busy: false
+  property var queue: []
+  property var current: null
+  signal added()
+  signal addFailed()
+
   // Every line of the file, exactly as stored (blank lines and all), without the
   // empty piece a trailing newline leaves.
   function rawLines(text) {
@@ -53,46 +62,93 @@ BarWidget {
     root.entries = shown.slice(-root.displayLimit)
   }
 
-  // Re-read from disk. file.text() alone returns what was loaded earlier, so a
-  // change made elsewhere would otherwise go unseen.
-  function freshLines() {
-    file.reload()
-    return rawLines(file.text())
-  }
-
-  // Ask for a reload; the list is redrawn from what the file holds once it has
-  // loaded (FileView.onLoaded below), never from a read that may predate a write.
+  // The list only ever shows what a completed load returned (FileView.onLoaded
+  // below). Nothing reads file.text() right after reload(), which may still
+  // hold the previous contents.
   function refresh() { file.reload() }
 
-  function write(all) {
-    file.setText(all.length ? all.join("\n") + "\n" : "")
-    showLines(all)
-  }
+  // Changes are made by one short shell command each, which reads the file
+  // from disk at that moment, so they never work from a stale copy.
+  //
+  // Add appends a single line and never rewrites the file, so it cannot
+  // overwrite anything changed elsewhere.
+  readonly property string addScript: "set -eu; f=$1; t=$2; "
+    + "if [ -s \"$f\" ] && [ -n \"$(tail -c1 \"$f\")\" ]; then printf '\\n' >> \"$f\"; fi; "
+    + "printf '%s\\n' \"$t\" >> \"$f\""
+  // Delete removes line n+1 only if it still holds the expected text, and
+  // replaces the file in one step. Exit 2 means the note was no longer there.
+  readonly property string deleteScript: "set -eu; f=$1; n=$2; [ -f \"$f\" ] || exit 3; "
+    + "tmp=$(mktemp \"$f.XXXXXX\"); trap 'rm -f \"$tmp\"' EXIT; rc=0; "
+    + "EXPECTED=$3 awk -v n=\"$n\" 'BEGIN{e=ENVIRON[\"EXPECTED\"]; ok=0} "
+    + "NR==n+1{ if ($0==e) ok=1; next } {print} END{ exit (ok ? 0 : 2) }' \"$f\" > \"$tmp\" || rc=$?; "
+    + "[ \"$rc\" -eq 0 ] || exit \"$rc\"; chmod --reference=\"$f\" \"$tmp\"; mv -f \"$tmp\" \"$f\""
 
   function addNote(text) {
     var t = String(text || "").replace(/[\r\n]+/g, " ").trim().slice(0, root.maxNoteLength)
     if (!t) return false
-    var all = freshLines()
     var stamp = Qt.formatDateTime(new Date(), "yyyy-MM-dd HH:mm")
-    all.push("[" + stamp + "] " + t)
-    write(all)
+    enqueue({ kind: "add", line: "[" + stamp + "] " + t })
     return true
   }
 
-  // Deletes only the note that was selected. If the file no longer holds that
-  // note on that line (it was edited elsewhere since the list was drawn), nothing
-  // is deleted and the list is refreshed, so a stale selection never removes
-  // another note.
+  // Deletes only the note that was selected, and only if the file still holds
+  // it on that line. Otherwise nothing is deleted and an error is shown.
   function deleteEntry(entry) {
     if (!entry) return false
-    var all = freshLines()
-    if (entry.idx < 0 || entry.idx >= all.length || all[entry.idx] !== entry.raw) {
-      showLines(all)
-      return false
-    }
-    all.splice(entry.idx, 1)
-    write(all)
+    enqueue({ kind: "delete", entry: entry })
     return true
+  }
+
+  function enqueue(op) {
+    var q = root.queue.slice()
+    q.push(op)
+    root.queue = q
+    next()
+  }
+
+  function next() {
+    if (root.busy || root.queue.length === 0) return
+    var q = root.queue.slice()
+    var op = q.shift()
+    root.queue = q
+    root.busy = true
+    root.current = op
+    if (op.kind === "add")
+      proc.command = ["sh", "-c", root.addScript, "sh", root.notesPath, op.line]
+    else
+      proc.command = ["sh", "-c", root.deleteScript, "sh", root.notesPath, String(op.entry.idx), op.entry.raw]
+    watchdog.restart()
+    proc.running = true
+  }
+
+  // A change counts as saved only when its command exited cleanly. The list is
+  // then redrawn from a fresh load of the file, not from what we meant to write.
+  function finish(exitCode) {
+    watchdog.stop()
+    var op = root.current
+    root.current = null
+    root.busy = false
+    if (exitCode === 0) {
+      root.status = ""
+      if (op && op.kind === "add") root.added()
+    } else {
+      root.status = exitCode === 2 ? strings.t("error.stale") : strings.t("error.write")
+      if (op && op.kind === "add") root.addFailed()
+    }
+    file.reload()
+    next()
+  }
+
+  Process {
+    id: proc
+    onExited: function(exitCode, exitStatus) { root.finish(exitStatus === 0 ? exitCode : 1) }
+  }
+
+  // A change that never reports back is stopped and reported as failed.
+  Timer {
+    id: watchdog
+    interval: 5000
+    onTriggered: if (root.busy) proc.running = false
   }
 
   // The popup window gets keyboard focus a moment after it maps (the focus grab
@@ -112,12 +168,11 @@ BarWidget {
   FileView {
     id: file
     path: root.notesPath
-    blockLoading: true
     watchChanges: true
     printErrors: false
     onFileChanged: file.reload()
     onLoaded: root.showLines(root.rawLines(file.text()))
-    Component.onCompleted: root.showLines(root.rawLines(file.text()))
+    onLoadFailed: function(error) { console.warn("quicknotes: could not read", root.notesPath, error) }
   }
 
   WidgetButton {
@@ -140,7 +195,7 @@ BarWidget {
     contentWidth: popup.fittedContentWidth(Style.space(420))
     contentHeight: popup.fittedContentHeight(column.implicitHeight, Style.space(480))
 
-    onOpenChanged: if (open) { root.refresh(); input.text = ""; list.currentIndex = -1; focusTimer.ticks = 0; focusTimer.restart(); input.forceActiveFocus() }
+    onOpenChanged: if (open) { root.status = ""; root.refresh(); input.text = ""; list.currentIndex = -1; focusTimer.ticks = 0; focusTimer.restart(); input.forceActiveFocus() }
     Column {
       id: column
       width: parent.width
@@ -151,9 +206,35 @@ BarWidget {
         width: parent.width
         placeholderText: strings.t("placeholder")
         maximumLength: root.maxNoteLength
-        onAccepted: { if (root.addNote(text)) { text = ""; list.positionViewAtBeginning() } }
+        // Cleared only once the note is saved; kept if saving failed.
+        property bool submitting: false
+        property string submitted: ""
+        onAccepted: {
+          if (submitting) return
+          if (root.addNote(text)) { submitting = true; submitted = text }
+        }
+        Connections {
+          target: root
+          function onAdded() {
+            input.submitting = false
+            if (input.text === input.submitted) input.text = ""
+            list.positionViewAtBeginning()
+          }
+          function onAddFailed() { input.submitting = false }
+        }
         Keys.onEscapePressed: root.close()
         Keys.onDownPressed: if (root.entries.length > 0) { list.currentIndex = 0; list.forceActiveFocus() }
+      }
+
+      Text {
+        visible: root.status !== ""
+        width: parent.width
+        textFormat: Text.PlainText
+        text: root.status
+        wrapMode: Text.Wrap
+        color: Commons.Color.urgent
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
       }
 
       Text {
@@ -187,6 +268,7 @@ BarWidget {
           color: Commons.Color.popups.text
           opacity: 0.14
         }
+        onCountChanged: { if (count === 0) leaveToInput(); else if (currentIndex >= count) currentIndex = count - 1 }
         function leaveToInput() { currentIndex = -1; input.forceActiveFocus() }
         Keys.onDownPressed: if (currentIndex < count - 1) currentIndex++
         Keys.onUpPressed: if (currentIndex > 0) currentIndex--; else leaveToInput()
@@ -198,8 +280,6 @@ BarWidget {
             var row = list.currentIndex
             if (row >= 0 && row < root.entries.length) {
               root.deleteEntry(root.entries[root.entries.length - 1 - row])
-              if (root.entries.length === 0) list.leaveToInput()
-              else list.currentIndex = Math.min(row, root.entries.length - 1)
             }
             event.accepted = true
           }

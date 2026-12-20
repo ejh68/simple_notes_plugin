@@ -17,7 +17,16 @@ omarchy plugin add https://github.com/ejh68/simple_notes_plugin.git --enable
 - Down / Up walk through the notes (newest first). `d` or Delete removes the selected note, with no confirmation.
 - Up on the first note or Tab returns to the input. Esc closes.
 
-The file is the source of truth: edits made elsewhere show up automatically. Adding or deleting a note re-reads the whole file and keeps every other line exactly as it was, including blank lines. The popup shows the newest 1,000 notes; older ones stay in the file untouched. A delete only goes through if the selected note is still on the line it was drawn from, so an outside edit cannot make it remove a different note. A note is one line of at most 500 characters.
+The file is the source of truth: edits made elsewhere show up automatically, and the list is only redrawn from a completed load of the file.
+
+- **Add** appends one line (`>>`) and never rewrites the file, so it cannot overwrite changes made elsewhere. The input is cleared only once the note is saved.
+- **Delete** removes the selected line only if the file still holds exactly that text on that line, and replaces the file in one step. Otherwise nothing is deleted and an error is shown.
+- Changes run one at a time, in order. A failed change shows an error in the popup and the typed text is kept.
+- Every other line is left exactly as it was, including blank lines. The popup shows the newest 1,000 notes; older ones stay in the file untouched.
+
+Changes are made with `sh`, `awk`, `mktemp` and GNU `chmod`/`mv`, which an Arch-based Omarchy install already has.
+
+A note is one line of at most 500 characters.
 
 ## Hotkey
 
