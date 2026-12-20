@@ -1,0 +1,7 @@
+{
+  "tooltip": "Quick notes",
+  "placeholder": "New note, Enter to save",
+  "empty": "No notes",
+  "delete": "Delete note",
+  "count": { "one": "%1 note", "other": "%1 notes" }
+}

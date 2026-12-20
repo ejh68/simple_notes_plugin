@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "eric.quicknotes",
+  "name": "Quick Notes",
+  "version": "1.0.0",
+  "author": "eric",
+  "description": "View, add and delete notes stored in ~/.quicknotes.txt",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": { "displayName": "Quick Notes", "description": "View, add and delete notes in ~/.quicknotes.txt", "category": "Tools", "allowMultiple": false, "defaultSection": "right" }
+}
