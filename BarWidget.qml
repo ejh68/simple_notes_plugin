@@ -12,10 +12,16 @@ BarWidget {
   implicitHeight: button.implicitHeight
 
   readonly property string notesPath: Quickshell.env("HOME") + "/.quicknotes.txt"
-  // Non-empty lines of the file, oldest first. The file stays the source of truth.
-  property var lines: []
+  // What the popup shows: the newest notes, oldest first, each {raw, idx} where
+  // idx is the note's line in the file. This is a view only: the display limit
+  // never decides what gets stored. Every change re-reads the whole file and
+  // writes all of it back, so notes beyond the limit are kept.
+  property var entries: []
+  // All notes in the file (non-empty lines), shown or not.
+  property int total: 0
   property bool popupOpen: false
   readonly property int maxNoteLength: 500
+  readonly property int displayLimit: 1000
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -25,38 +31,68 @@ BarWidget {
   function close() { popupOpen = false }
   function closeForPopoutSwitch() { popupOpen = false }
 
-  function parse(raw) {
-    var out = []
-    var all = String(raw || "").split("\n")
-    for (var i = 0; i < all.length; i++) {
-      var l = all[i].replace(/\r$/, "")
-      if (l.trim().length > 0) out.push(l)
-    }
-    return out.slice(-1000)
+  // Every line of the file, exactly as stored (blank lines and all), without the
+  // empty piece a trailing newline leaves.
+  function rawLines(text) {
+    var all = String(text || "").split("\n")
+    if (all.length > 0 && all[all.length - 1] === "") all.pop()
+    return all
   }
 
-  function reload() { root.lines = parse(file.text()) }
+  function noteText(raw) { return String(raw).replace(/\r$/, "") }
 
-  function save(newLines) {
-    file.setText(newLines.length ? newLines.join("\n") + "\n" : "")
-    root.lines = newLines
+  function showLines(all) {
+    var shown = []
+    var count = 0
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].trim().length === 0) continue
+      count++
+      shown.push({ raw: all[i], idx: i })
+    }
+    root.total = count
+    root.entries = shown.slice(-root.displayLimit)
+  }
+
+  // Re-read from disk. file.text() alone returns what was loaded earlier, so a
+  // change made elsewhere would otherwise go unseen.
+  function freshLines() {
+    file.reload()
+    return rawLines(file.text())
+  }
+
+  // Ask for a reload; the list is redrawn from what the file holds once it has
+  // loaded (FileView.onLoaded below), never from a read that may predate a write.
+  function refresh() { file.reload() }
+
+  function write(all) {
+    file.setText(all.length ? all.join("\n") + "\n" : "")
+    showLines(all)
   }
 
   function addNote(text) {
     var t = String(text || "").replace(/[\r\n]+/g, " ").trim().slice(0, root.maxNoteLength)
     if (!t) return false
-    reload()
+    var all = freshLines()
     var stamp = Qt.formatDateTime(new Date(), "yyyy-MM-dd HH:mm")
-    save(root.lines.concat(["[" + stamp + "] " + t]))
+    all.push("[" + stamp + "] " + t)
+    write(all)
     return true
   }
 
-  function deleteAt(index) {
-    reload()
-    if (index < 0 || index >= root.lines.length) return
-    var copy = root.lines.slice()
-    copy.splice(index, 1)
-    save(copy)
+  // Deletes only the note that was selected. If the file no longer holds that
+  // note on that line (it was edited elsewhere since the list was drawn), nothing
+  // is deleted and the list is refreshed, so a stale selection never removes
+  // another note.
+  function deleteEntry(entry) {
+    if (!entry) return false
+    var all = freshLines()
+    if (entry.idx < 0 || entry.idx >= all.length || all[entry.idx] !== entry.raw) {
+      showLines(all)
+      return false
+    }
+    all.splice(entry.idx, 1)
+    write(all)
+    return true
   }
 
   // The popup window gets keyboard focus a moment after it maps (the focus grab
@@ -79,18 +115,18 @@ BarWidget {
     blockLoading: true
     watchChanges: true
     printErrors: false
-    onFileChanged: { reload(); }
-    onLoaded: root.reload()
-    Component.onCompleted: root.reload()
+    onFileChanged: file.reload()
+    onLoaded: root.showLines(root.rawLines(file.text()))
+    Component.onCompleted: root.showLines(root.rawLines(file.text()))
   }
 
   WidgetButton {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "\u{F039E}" + (root.lines.length > 0 ? " " + Commons.I18n.formatNumber(root.lines.length) : "")
+    text: "\u{F039E}" + (root.total > 0 ? " " + Commons.I18n.formatNumber(root.total) : "")
     active: root.popupOpen
-    tooltipText: strings.t("tooltip") + " (" + strings.tn("count", root.lines.length).arg(Commons.I18n.formatNumber(root.lines.length)) + ")"
+    tooltipText: strings.t("tooltip") + " (" + strings.tn("count", root.total).arg(Commons.I18n.formatNumber(root.total)) + ")"
     onPressed: function(mouseButton) { root.popupOpen = !root.popupOpen }
   }
 
@@ -104,7 +140,7 @@ BarWidget {
     contentWidth: popup.fittedContentWidth(Style.space(420))
     contentHeight: popup.fittedContentHeight(column.implicitHeight, Style.space(480))
 
-    onOpenChanged: if (open) { root.reload(); input.text = ""; list.currentIndex = -1; focusTimer.ticks = 0; focusTimer.restart(); input.forceActiveFocus() }
+    onOpenChanged: if (open) { root.refresh(); input.text = ""; list.currentIndex = -1; focusTimer.ticks = 0; focusTimer.restart(); input.forceActiveFocus() }
     Column {
       id: column
       width: parent.width
@@ -117,11 +153,11 @@ BarWidget {
         maximumLength: root.maxNoteLength
         onAccepted: { if (root.addNote(text)) { text = ""; list.positionViewAtBeginning() } }
         Keys.onEscapePressed: root.close()
-        Keys.onDownPressed: if (root.lines.length > 0) { list.currentIndex = 0; list.forceActiveFocus() }
+        Keys.onDownPressed: if (root.entries.length > 0) { list.currentIndex = 0; list.forceActiveFocus() }
       }
 
       Text {
-        visible: root.lines.length === 0
+        visible: root.entries.length === 0
         width: parent.width
         textFormat: Text.PlainText
         text: strings.t("empty")
@@ -138,7 +174,7 @@ BarWidget {
         id: list
         width: parent.width
         height: Math.min(contentHeight, Style.space(360))
-        visible: root.lines.length > 0
+        visible: root.entries.length > 0
         clip: true
         spacing: Style.space(4)
         boundsBehavior: Flickable.StopAtBounds
@@ -160,21 +196,21 @@ BarWidget {
           if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.ShiftModifier) return
           if (event.key === Qt.Key_D || event.key === Qt.Key_Delete) {
             var row = list.currentIndex
-            if (row >= 0 && row < root.lines.length) {
-              root.deleteAt(root.lines.length - 1 - row)
-              if (root.lines.length === 0) list.leaveToInput()
-              else list.currentIndex = Math.min(row, root.lines.length - 1)
+            if (row >= 0 && row < root.entries.length) {
+              root.deleteEntry(root.entries[root.entries.length - 1 - row])
+              if (root.entries.length === 0) list.leaveToInput()
+              else list.currentIndex = Math.min(row, root.entries.length - 1)
             }
             event.accepted = true
           }
         }
-        // Newest first; index maps back to the file line.
-        model: root.lines.length
+        // Newest first.
+        model: root.entries.length
         delegate: Item {
           id: row
           required property int index
-          readonly property int fileIndex: root.lines.length - 1 - index
-          readonly property string line: root.lines[fileIndex] || ""
+          readonly property var entry: root.entries[root.entries.length - 1 - index]
+          readonly property string line: entry ? root.noteText(entry.raw) : ""
           width: list.width
           height: Math.max(noteText.implicitHeight, del.implicitHeight) + Style.space(6)
 
@@ -199,7 +235,7 @@ BarWidget {
             bar: root.bar
             text: "\u{F01B4}"
             tooltipText: strings.t("delete")
-            onPressed: function(mouseButton) { root.deleteAt(row.fileIndex) }
+            onPressed: function(mouseButton) { root.deleteEntry(row.entry) }
           }
         }
       }
