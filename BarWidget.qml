@@ -36,6 +36,7 @@ BarWidget {
   // Edits run one at a time, in the order they were asked for.
   property bool busy: false
   property var queue: []
+  property string stdinText: ""
   property var current: null
   signal added()
   signal addFailed()
@@ -70,18 +71,31 @@ BarWidget {
   // Changes are made by one short shell command each, which reads the file
   // from disk at that moment, so they never work from a stale copy.
   //
-  // Add appends a single line and never rewrites the file, so it cannot
-  // overwrite anything changed elsewhere.
-  readonly property string addScript: "set -eu; f=$1; t=$2; "
+  // Note text travels over stdin, never in the command line, so other local
+  // users cannot see it in the process list. umask 077 makes a newly created
+  // notes file (and the lock file) owner-only. Every change first takes an
+  // exclusive flock on "<notes>.lock", so edits from any widget instance, or
+  // anything else that uses the same lock, are applied one at a time.
+  //
+  // Add appends a single line and never rewrites the file.
+  readonly property string addScript: "set -eu; umask 077; f=$1; IFS= read -r t || true; "
+    + "exec 9>\"$f.lock\"; flock -w 3 9; "
     + "if [ -s \"$f\" ] && [ -n \"$(tail -c1 \"$f\")\" ]; then printf '\\n' >> \"$f\"; fi; "
     + "printf '%s\\n' \"$t\" >> \"$f\""
   // Delete removes line n+1 only if it still holds the expected text, and
-  // replaces the file in one step. Exit 2 means the note was no longer there.
-  readonly property string deleteScript: "set -eu; f=$1; n=$2; [ -f \"$f\" ] || exit 3; "
+  // replaces the file in one step. Exit 2: the note was no longer there.
+  // Exit 4: the file changed while the copy was being made, so nothing is
+  // replaced. An editor that does not take the lock can still save in the
+  // instant between that last check and the rename; that cannot be closed
+  // from outside the editor.
+  readonly property string deleteScript: "set -eu; umask 077; f=$1; n=$2; IFS= read -r t || true; "
+    + "exec 9>\"$f.lock\"; flock -w 3 9; [ -f \"$f\" ] || exit 3; "
+    + "sig() { stat -c '%d:%i:%s:%y' \"$f\"; }; before=$(sig); "
     + "tmp=$(mktemp \"$f.XXXXXX\"); trap 'rm -f \"$tmp\"' EXIT; rc=0; "
-    + "EXPECTED=$3 awk -v n=\"$n\" 'BEGIN{e=ENVIRON[\"EXPECTED\"]; ok=0} "
+    + "EXPECTED=$t awk -v n=\"$n\" 'BEGIN{e=ENVIRON[\"EXPECTED\"]; ok=0} "
     + "NR==n+1{ if ($0==e) ok=1; next } {print} END{ exit (ok ? 0 : 2) }' \"$f\" > \"$tmp\" || rc=$?; "
-    + "[ \"$rc\" -eq 0 ] || exit \"$rc\"; chmod --reference=\"$f\" \"$tmp\"; mv -f \"$tmp\" \"$f\""
+    + "[ \"$rc\" -eq 0 ] || exit \"$rc\"; [ \"$(sig)\" = \"$before\" ] || exit 4; "
+    + "chmod --reference=\"$f\" \"$tmp\"; mv -f \"$tmp\" \"$f\""
 
   function addNote(text) {
     var t = String(text || "").replace(/[\r\n]+/g, " ").trim().slice(0, root.maxNoteLength)
@@ -114,9 +128,9 @@ BarWidget {
     root.busy = true
     root.current = op
     if (op.kind === "add")
-      proc.command = ["sh", "-c", root.addScript, "sh", root.notesPath, op.line]
+      { root.stdinText = op.line; proc.command = ["sh", "-c", root.addScript, "sh", root.notesPath] }
     else
-      proc.command = ["sh", "-c", root.deleteScript, "sh", root.notesPath, String(op.entry.idx), op.entry.raw]
+      { root.stdinText = op.entry.raw; proc.command = ["sh", "-c", root.deleteScript, "sh", root.notesPath, String(op.entry.idx)] }
     watchdog.restart()
     proc.running = true
   }
@@ -132,7 +146,7 @@ BarWidget {
       root.status = ""
       if (op && op.kind === "add") root.added()
     } else {
-      root.status = exitCode === 2 ? strings.t("error.stale") : strings.t("error.write")
+      root.status = (exitCode === 2 || exitCode === 4) ? strings.t("error.stale") : strings.t("error.write")
       if (op && op.kind === "add") root.addFailed()
     }
     file.reload()
@@ -141,6 +155,8 @@ BarWidget {
 
   Process {
     id: proc
+    stdinEnabled: true
+    onStarted: write(root.stdinText + "\n")
     onExited: function(exitCode, exitStatus) { root.finish(exitStatus === 0 ? exitCode : 1) }
   }
 

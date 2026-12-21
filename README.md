@@ -21,10 +21,18 @@ The file is the source of truth: edits made elsewhere show up automatically, and
 
 - **Add** appends one line (`>>`) and never rewrites the file, so it cannot overwrite changes made elsewhere. The input is cleared only once the note is saved.
 - **Delete** removes the selected line only if the file still holds exactly that text on that line, and replaces the file in one step. Otherwise nothing is deleted and an error is shown.
+- **Delete** also checks that the file did not change while the copy was made; if it did, nothing is replaced and an error is shown.
+- Changes run one at a time, in order, and take an exclusive `flock` on `~/.quicknotes.txt.lock` first, so every widget instance (and any tool that takes the same lock) is serialised.
 - Changes run one at a time, in order. A failed change shows an error in the popup and the typed text is kept.
 - Every other line is left exactly as it was, including blank lines. The popup shows the newest 1,000 notes; older ones stay in the file untouched.
 
-Changes are made with `sh`, `awk`, `mktemp` and GNU `chmod`/`mv`, which an Arch-based Omarchy install already has.
+Changes are made with `sh`, `awk`, `mktemp`, `flock` and GNU `stat`/`chmod`/`mv`, which an Arch-based Omarchy install already has.
+
+### Privacy and limits
+
+- Note text is passed to the helper over stdin, never on the command line, so it does not show up in the process list.
+- A notes file (and lock file) the plugin creates is owner-only (mode 600). An existing notes file keeps the permissions it already has; run `chmod 600 ~/.quicknotes.txt` if you want it private.
+- An editor that saves the file without taking the lock can still write in the instant between the final change check and the rename of a delete. That cannot be closed from outside the editor; the plugin detects every change that happens earlier and refuses the delete.
 
 A note is one line of at most 500 characters.
 
